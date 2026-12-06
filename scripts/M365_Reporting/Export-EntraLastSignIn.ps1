@@ -13,6 +13,7 @@
 #>
 [CmdletBinding()]
 param(
+ [Parameter(Mandatory=$true)][ValidateScript({$_ -ne [guid]::Empty})][guid]$ExpectedTenantId,
     [string]$OutputPath = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('EntraLastSuccessfulSignIn_{0}.csv' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))),
     [switch]$PreviewOnly
 )
@@ -28,8 +29,33 @@ if (-not $context) {
     throw 'Not signed in. Run: Connect-MgGraph -Scopes "User.Read.All","AuditLog.Read.All"'
 }
 
+function Assert-ExpectedTenant {
+    $ctx = Get-MgContext
+    if (-not $ctx -or [string]$ctx.TenantId -ne $ExpectedTenantId.ToString()) { throw 'Graph session does not match ExpectedTenantId.' }
+}
+Assert-ExpectedTenant
+function Export-VerifiedCsv([string]$Path,[object[]]$Rows) {
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $parent = [IO.Path]::GetDirectoryName($fullPath)
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    if ([IO.File]::Exists($fullPath)) { throw "Report already exists: $fullPath" }
+    $temp = [IO.Path]::Combine($parent, ([guid]::NewGuid().ToString() + '.tmp'))
+    try {
+        if ($Rows.Count -eq 0) {
+            # Explicit empty-report marker, not a fabricated inventory record.
+            [IO.File]::WriteAllText($temp, "ReportStatus,RowCount`r`nEmpty,0`r`n")
+        } else {
+            $Rows | Export-Csv -LiteralPath $temp -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+            if (@(Import-Csv -LiteralPath $temp -ErrorAction Stop).Count -ne $Rows.Count) { throw 'CSV row count mismatch.' }
+        }
+        [IO.File]::Move($temp, $fullPath)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
 foreach ($scope in @('User.Read.All', 'AuditLog.Read.All')) {
-    if ($context.Scopes -notcontains $scope -and $context.Scopes -notcontains 'Directory.Read.All') {
+    if ($context.Scopes -notcontains $scope) {
         # Directory.Read.All does NOT replace AuditLog.Read.All for sign-in activity.
         if ($scope -eq 'AuditLog.Read.All' -or ($context.Scopes -notcontains 'Directory.Read.All')) {
             throw "Missing scope: $scope. Reconnect using Connect-MgGraph -Scopes 'User.Read.All','AuditLog.Read.All'"
@@ -46,6 +72,7 @@ $page = 0
 try {
     do {
         $page++
+        Assert-ExpectedTenant
         $response = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
         if ($null -eq $response -or $null -eq $response.value) {
             throw "Graph returned an unexpected response on page $page."
@@ -101,7 +128,8 @@ try {
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
     }
     # UTF8 with BOM (Windows PowerShell 5.1) is friendly to Excel.
-    $rows | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+    Assert-ExpectedTenant
+    Export-VerifiedCsv -Path $OutputPath -Rows $rows.ToArray()
     Write-Host ("Done. Exported {0} users to: {1}" -f $rows.Count, $OutputPath) -ForegroundColor Green
 } catch {
     Write-Error ("Export failed on page {0}: {1}. No completed report was produced." -f $page, $_.Exception.Message)
