@@ -7,12 +7,13 @@
   Parses Graph timestamps with invariant culture (not the Windows date locale).
   Does not require ImportExcel or Graph beta modules.
 .EXAMPLE
-  .\Export-EntraLastSignIn.ps1 -PreviewOnly
+  .\Export-EntraLastSignIn.ps1 -ExpectedTenantId $tenantId -PreviewOnly
 .EXAMPLE
-  .\Export-EntraLastSignIn.ps1 -OutputPath C:\Reports\EntraLastSuccessfulSignIn.csv
+  .\Export-EntraLastSignIn.ps1 -ExpectedTenantId $tenantId -OutputPath C:\Reports\EntraLastSuccessfulSignIn.csv
 #>
 [CmdletBinding()]
 param(
+ [Parameter(Mandatory=$true)][ValidateScript({$_ -ne [guid]::Empty})][guid]$ExpectedTenantId,
     [string]$OutputPath = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('EntraLastSuccessfulSignIn_{0}.csv' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))),
     [switch]$PreviewOnly
 )
@@ -28,8 +29,16 @@ if (-not $context) {
     throw 'Not signed in. Run: Connect-MgGraph -Scopes "User.Read.All","AuditLog.Read.All"'
 }
 
+function Assert-ExpectedTenant {
+    $ctx = Get-MgContext
+    if (-not $ctx -or [string]$ctx.TenantId -ne $ExpectedTenantId.ToString()) { throw 'Graph session does not match ExpectedTenantId.' }
+}
+Assert-ExpectedTenant
+. (Join-Path $PSScriptRoot 'InventoryPublication.ps1')
+
+
 foreach ($scope in @('User.Read.All', 'AuditLog.Read.All')) {
-    if ($context.Scopes -notcontains $scope -and $context.Scopes -notcontains 'Directory.Read.All') {
+    if ($context.Scopes -notcontains $scope) {
         # Directory.Read.All does NOT replace AuditLog.Read.All for sign-in activity.
         if ($scope -eq 'AuditLog.Read.All' -or ($context.Scopes -notcontains 'Directory.Read.All')) {
             throw "Missing scope: $scope. Reconnect using Connect-MgGraph -Scopes 'User.Read.All','AuditLog.Read.All'"
@@ -46,6 +55,7 @@ $page = 0
 try {
     do {
         $page++
+        Assert-ExpectedTenant
         $response = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
         if ($null -eq $response -or $null -eq $response.value) {
             throw "Graph returned an unexpected response on page $page."
@@ -96,12 +106,8 @@ try {
         Write-Host 'Preview only: no CSV created.' -ForegroundColor Yellow
         return
     }
-    $folder = Split-Path -Parent $OutputPath
-    if ($folder -and -not (Test-Path -LiteralPath $folder)) {
-        New-Item -ItemType Directory -Path $folder -Force | Out-Null
-    }
-    # UTF8 with BOM (Windows PowerShell 5.1) is friendly to Excel.
-    $rows | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+    Assert-ExpectedTenant
+    Export-VerifiedCsv -Path $OutputPath -Rows $rows.ToArray()
     Write-Host ("Done. Exported {0} users to: {1}" -f $rows.Count, $OutputPath) -ForegroundColor Green
 } catch {
     Write-Error ("Export failed on page {0}: {1}. No completed report was produced." -f $page, $_.Exception.Message)

@@ -20,6 +20,8 @@ forwarding via Exchange Online, and the last successful sign-in per user.
 | `Export-ExchangeInventory.ps1` | `Mailboxes`, `FullAccess`, `SendAs`, `SendOnBehalf`, `Forwarding`, `All` (default) | `-OutputFolder` (default `C:\Report`), `-PreviewOnly` |
 | `Export-EntraLastSignIn.ps1` | n/a | `-OutputPath` (default: timestamped CSV in Documents), `-PreviewOnly` |
 
+All three scripts require `-ExpectedTenantId` for previews and exports. Supply the independently verified tenant GUID.
+
 ## Required permissions
 
 | Scope | Used for |
@@ -33,38 +35,40 @@ Exchange Online requires a role that can read mailbox permissions (for example V
 
 ## Usage
 
-1. Copy the `.ps1` files to a local folder and create the output folder:
+1. Copy the `.ps1` files to a local folder including InventoryPublication.ps1 and prepare a protected output folder:
 
 ```powershell
-New-Item -Path C:\Report -ItemType Directory -Force
+$tenantId = [guid](Read-Host 'Enter the intended tenant GUID')
+# Use an existing directory with ACLs restricted to the report operators.
+Get-Acl -LiteralPath C:\Report
 ```
 
 2. Connect to Microsoft Graph:
 
 ```powershell
 Import-Module Microsoft.Graph.Authentication
-Connect-MgGraph -Scopes 'User.Read.All','Group.Read.All','GroupMember.Read.All','Organization.Read.All','AuditLog.Read.All'
+Connect-MgGraph -TenantId $tenantId -Scopes 'User.Read.All','Group.Read.All','GroupMember.Read.All','Organization.Read.All','AuditLog.Read.All'
 ```
 
 3. Preview first (samples a few rows, nothing is exported in full):
 
 ```powershell
-.\Export-GraphInventory.ps1 -Report UsersLicenses -PreviewOnly
-.\Export-GraphInventory.ps1 -Report GroupMembers -PreviewOnly
+.\Export-GraphInventory.ps1 -ExpectedTenantId $tenantId -Report UsersLicenses -PreviewOnly
+.\Export-GraphInventory.ps1 -ExpectedTenantId $tenantId -Report GroupMembers -PreviewOnly
 ```
 
 4. Run the full Graph reports:
 
 ```powershell
-.\Export-GraphInventory.ps1 -Report All -OutputFolder C:\Report
-.\Export-EntraLastSignIn.ps1 -OutputPath C:\Report\EntraLastSuccessfulSignIn.csv
+.\Export-GraphInventory.ps1 -ExpectedTenantId $tenantId -Report All -OutputFolder C:\Report
+.\Export-EntraLastSignIn.ps1 -ExpectedTenantId $tenantId -OutputPath C:\Report\EntraLastSuccessfulSignIn.csv
 ```
 
 5. Exchange Online needs its own connection and the ExchangeOnlineManagement module:
 
 ```powershell
 Connect-ExchangeOnline -UserPrincipalName <your-admin-UPN>
-.\Export-ExchangeInventory.ps1 -Report All -OutputFolder C:\Report
+.\Export-ExchangeInventory.ps1 -ExpectedTenantId $tenantId -Report All -OutputFolder C:\Report
 ```
 
 ## Notes and limitations
@@ -73,7 +77,9 @@ Connect-ExchangeOnline -UserPrincipalName <your-admin-UPN>
 - Graph group membership is direct, not transitive.
 - Distribution groups and dynamic membership are not fully represented by the Graph members export. Use Exchange for distribution list membership.
 - The users/licenses report shows subscribed SKU part numbers, not product names.
-- An empty report may produce an empty CSV. Missing records are not proof of no access.
+- Full Graph and Exchange runs publish a new run directory after all collectors succeed. Its complete.json records the tenant, completion time, filenames and row counts. A .partial directory after an interrupted process is incomplete.
+- Single reports preserve existing files. Choose a new destination for each repeat export. An empty result has a ReportStatus/RowCount marker with Empty and 0.
+- Exchange requires one connected, unprefixed direct Exchange Online REST session for the intended tenant. Disconnect unrelated sessions first.
 
 ## Security
 
