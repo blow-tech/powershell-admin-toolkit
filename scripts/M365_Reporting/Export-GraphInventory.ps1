@@ -6,6 +6,7 @@ Examples:
 #>
 [CmdletBinding()]
 param(
+ [Parameter(Mandatory=$true)][ValidateScript({$_ -ne [guid]::Empty})][guid]$ExpectedTenantId,
  [ValidateSet('UsersLicenses','LicenseSummary','Groups','GroupMembers','GroupOwners','Guests','All')][string]$Report='All',
  [string]$OutputFolder='C:\Report',
  [switch]$PreviewOnly
@@ -13,9 +14,35 @@ param(
 $ErrorActionPreference='Stop'
 Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
 if (-not (Get-MgContext)) { throw 'Connect first: Connect-MgGraph -Scopes "User.Read.All","Group.Read.All","GroupMember.Read.All","Organization.Read.All"' }
+function Assert-ExpectedTenant {
+    $ctx = Get-MgContext
+    if (-not $ctx -or [string]$ctx.TenantId -ne $ExpectedTenantId.ToString()) { throw 'Graph session does not match ExpectedTenantId.' }
+}
+Assert-ExpectedTenant
+function Export-VerifiedCsv([string]$Path,[object[]]$Rows) {
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $parent = [IO.Path]::GetDirectoryName($fullPath)
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    if ([IO.File]::Exists($fullPath)) { throw "Report already exists: $fullPath" }
+    $temp = [IO.Path]::Combine($parent, ([guid]::NewGuid().ToString() + '.tmp'))
+    try {
+        if ($Rows.Count -eq 0) {
+            # Explicit empty-report marker, not a fabricated inventory record.
+            [IO.File]::WriteAllText($temp, "ReportStatus,RowCount`r`nEmpty,0`r`n")
+        } else {
+            $Rows | Export-Csv -LiteralPath $temp -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+            if (@(Import-Csv -LiteralPath $temp -ErrorAction Stop).Count -ne $Rows.Count) { throw 'CSV row count mismatch.' }
+        }
+        [IO.File]::Move($temp, $fullPath)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
 function Get-Pages([string]$Url) {
  $count=0
  do {
+  Assert-ExpectedTenant
   $data=Invoke-MgGraphRequest -Method GET -Uri $Url -ErrorAction Stop
   if ($null -eq $data -or $null -eq $data.value) { throw "Unexpected Graph response: $Url" }
   foreach ($item in $data.value) { $item; $count++; if ($PreviewOnly -and $count -ge 5) { return } }
@@ -25,7 +52,7 @@ function Get-Pages([string]$Url) {
 function Save-Result([string]$Name,[object[]]$Items) {
  if ($PreviewOnly) { Write-Host "PREVIEW: $Name ($($Items.Count) rows, no files created)" -ForegroundColor Yellow; $Items | Select-Object -First 5 | Format-Table -AutoSize; return }
  if (-not (Test-Path -LiteralPath $OutputFolder)) { New-Item -Path $OutputFolder -ItemType Directory -Force | Out-Null }
- $file=Join-Path $OutputFolder ($Name+'.csv'); $Items | Export-Csv -Path $file -NoTypeInformation -Encoding UTF8
+ $file=Join-Path $OutputFolder ($Name+'.csv'); Assert-ExpectedTenant; Export-VerifiedCsv -Path $file -Rows $Items
  Write-Host "Exported $($Items.Count): $file" -ForegroundColor Green
 }
 $want=@($Report); if ($Report -eq 'All') { $want=@('UsersLicenses','LicenseSummary','Groups','GroupMembers','GroupOwners','Guests') }
