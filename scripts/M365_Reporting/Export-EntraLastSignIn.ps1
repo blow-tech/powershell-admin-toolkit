@@ -7,9 +7,9 @@
   Parses Graph timestamps with invariant culture (not the Windows date locale).
   Does not require ImportExcel or Graph beta modules.
 .EXAMPLE
-  .\Export-EntraLastSignIn.ps1 -PreviewOnly
+  .\Export-EntraLastSignIn.ps1 -ExpectedTenantId $tenantId -PreviewOnly
 .EXAMPLE
-  .\Export-EntraLastSignIn.ps1 -OutputPath C:\Reports\EntraLastSuccessfulSignIn.csv
+  .\Export-EntraLastSignIn.ps1 -ExpectedTenantId $tenantId -OutputPath C:\Reports\EntraLastSuccessfulSignIn.csv
 #>
 [CmdletBinding()]
 param(
@@ -34,25 +34,8 @@ function Assert-ExpectedTenant {
     if (-not $ctx -or [string]$ctx.TenantId -ne $ExpectedTenantId.ToString()) { throw 'Graph session does not match ExpectedTenantId.' }
 }
 Assert-ExpectedTenant
-function Export-VerifiedCsv([string]$Path,[object[]]$Rows) {
-    $fullPath = [IO.Path]::GetFullPath($Path)
-    $parent = [IO.Path]::GetDirectoryName($fullPath)
-    [IO.Directory]::CreateDirectory($parent) | Out-Null
-    if ([IO.File]::Exists($fullPath)) { throw "Report already exists: $fullPath" }
-    $temp = [IO.Path]::Combine($parent, ([guid]::NewGuid().ToString() + '.tmp'))
-    try {
-        if ($Rows.Count -eq 0) {
-            # Explicit empty-report marker, not a fabricated inventory record.
-            [IO.File]::WriteAllText($temp, "ReportStatus,RowCount`r`nEmpty,0`r`n")
-        } else {
-            $Rows | Export-Csv -LiteralPath $temp -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
-            if (@(Import-Csv -LiteralPath $temp -ErrorAction Stop).Count -ne $Rows.Count) { throw 'CSV row count mismatch.' }
-        }
-        [IO.File]::Move($temp, $fullPath)
-    } finally {
-        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
-    }
-}
+. (Join-Path $PSScriptRoot 'InventoryPublication.ps1')
+
 
 foreach ($scope in @('User.Read.All', 'AuditLog.Read.All')) {
     if ($context.Scopes -notcontains $scope) {
@@ -123,11 +106,6 @@ try {
         Write-Host 'Preview only: no CSV created.' -ForegroundColor Yellow
         return
     }
-    $folder = Split-Path -Parent $OutputPath
-    if ($folder -and -not (Test-Path -LiteralPath $folder)) {
-        New-Item -ItemType Directory -Path $folder -Force | Out-Null
-    }
-    # UTF8 with BOM (Windows PowerShell 5.1) is friendly to Excel.
     Assert-ExpectedTenant
     Export-VerifiedCsv -Path $OutputPath -Rows $rows.ToArray()
     Write-Host ("Done. Exported {0} users to: {1}" -f $rows.Count, $OutputPath) -ForegroundColor Green
